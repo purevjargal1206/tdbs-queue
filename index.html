@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TDBS Queue System</title>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;}
+body{background:#171C3A;font-family:'Manrope',system-ui,sans-serif;}
+input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;}
+input[type=number]{-moz-appearance:textfield;}
+::-webkit-scrollbar{width:5px;}
+::-webkit-scrollbar-thumb{background:#C9A050;border-radius:3px;}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const {useState,useEffect,useRef} = React;
+
+const C={
+  navy:'#171C3A',navyM:'#1E2445',navyB:'#252D54',
+  gold:'#C9A050',white:'#F4F6F9',muted:'#7A8BB0',subtle:'#2A334E',
+  green:'#3DAA72',red:'#C05050'
+};
+
+const SVC=[
+  {id:'general',mn:'Ерөнхий лавлагаа'},
+  {id:'account',mn:'Дансны үйлчилгээ'},
+  {id:'trading',mn:'Арилжаа'},
+  {id:'wealth',mn:'Хөрөнгийн менежмент'},
+];
+
+const ONES=['','нэг','хоёр','гурав','дөрөв','тав','зургаа','долоо','найм','ес'];
+const TPRE=['','арван','хорин','гучин','дөчин','тавин','жаран','далан','наян','ерэн'];
+const TEX =['','арав','хорь','гуч','дөч','тавь','жар','дал','ная','ер'];
+
+function mnNum(n){
+  if(!n)return'тэг';let r='';
+  if(n>=100){const h=Math.floor(n/100);r+=(h>1?ONES[h]+' ':'')+'зуун ';n%=100;}
+  if(n>0){const t=Math.floor(n/10),o=n%10;
+    if(o===0)r+=TEX[t];else if(t===0)r+=ONES[o];else r+=TPRE[t]+' '+ONES[o];}
+  return r.trim();
+}
+
+function speak(num,counter){
+  const msg=`${mnNum(num)} дугаартай үйлчлүүлэгч, ${mnNum(counter)} дугаарын цонхонд ирнэ үү.`;
+  if('speechSynthesis' in window){
+    const u=new SpeechSynthesisUtterance(msg);u.lang='mn-MN';u.rate=0.82;
+    const mn=speechSynthesis.getVoices().find(v=>v.lang.startsWith('mn'));
+    if(mn)u.voice=mn;
+    speechSynthesis.cancel();speechSynthesis.speak(u);
+  }
+  return msg;
+}
+
+// ── LOCAL STORAGE (works on real hosting) ──
+const QKEY='tdbs-q-v4';
+function emptyQ(){return{date:new Date().toISOString().slice(0,10),next:1,serving:null,counter:1,tickets:[]};}
+function loadQ(){
+  try{
+    const raw=localStorage.getItem(QKEY);
+    if(!raw)return emptyQ();
+    const q=JSON.parse(raw);
+    if(q.date!==new Date().toISOString().slice(0,10))return emptyQ();
+    return q;
+  }catch{return emptyQ();}
+}
+function saveQ(q){try{localStorage.setItem(QKEY,JSON.stringify(q));}catch{}}
+function validEmail(e){return/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e.trim());}
+
+function downloadCSV(tickets){
+  const H=['Дугаар','Огноо','Цаг','Үйлчилгээ','Байдал','Хүлээсэн(мин)','Үнэлгээ','И-мэйл'];
+  const R=tickets.map(t=>[
+    String(t.num).padStart(3,'0'),
+    t.ts?new Date(t.ts).toLocaleDateString('mn-MN'):'',
+    t.ts?new Date(t.ts).toLocaleTimeString('mn-MN',{hour:'2-digit',minute:'2-digit'}):'',
+    SVC.find(s=>s.id===t.svc)?.mn||'',
+    t.status==='served'?'Үйлчилсэн':t.status==='skipped'?'Ирсэнгүй':t.status==='serving'?'Үйлчилж байна':'Хүлээж байна',
+    t.servedAt&&t.ts?Math.round((new Date(t.servedAt)-new Date(t.ts))/60000):'',
+    t.rating||'',t.email||''
+  ]);
+  const csv=[H,...R].map(r=>r.map(v=>`"${v}"`).join(',')).join('\n');
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob(['\uFEFF'+csv],{type:'text/csv;charset=utf-8;'}));
+  a.download=`TDBS-Queue-${new Date().toISOString().slice(0,10)}.csv`;
+  a.click();URL.revokeObjectURL(a.href);
+}
+
+const btn=(bg,col,bdr)=>({fontFamily:'inherit',cursor:'pointer',borderRadius:10,fontWeight:700,
+  fontSize:14,padding:'12px 20px',border:bdr||'none',background:bg,color:col,transition:'opacity 0.15s'});
+const card={background:C.navyM,borderRadius:14,padding:'22px 26px',border:`1px solid ${C.subtle}`};
+const lbl={color:C.muted,fontSize:11,letterSpacing:1.5,fontWeight:600,textTransform:'uppercase'};
+const inp={fontFamily:'inherit',padding:'12px 14px',borderRadius:10,background:C.navy,
+  border:`1px solid ${C.subtle}`,color:C.white,fontSize:15,outline:'none',width:'100%',boxSizing:'border-box'};
+
+function PinModal({onOk,onCancel}){
+  const [pin,setPin]=useState('');const[err,setErr]=useState(false);
+  const sub=()=>pin==='1234'?onOk():(setErr(true),setPin(''));
+  return(
+    <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,0.75)',display:'flex',
+      alignItems:'center',justifyContent:'center',zIndex:200}}>
+      <div style={{background:C.navyM,border:`2px solid ${C.gold}`,borderRadius:20,padding:40,
+        width:300,textAlign:'center'}}>
+        <div style={{color:C.gold,fontSize:18,fontWeight:900,marginBottom:6}}>PIN код</div>
+        <div style={{color:C.muted,fontSize:13,marginBottom:22}}>Нэвтрэх PIN кодоо оруулна уу</div>
+        <input type="password" maxLength={6} value={pin} autoFocus
+          onChange={e=>{setPin(e.target.value);setErr(false);}} onKeyDown={e=>e.key==='Enter'&&sub()}
+          style={{...inp,textAlign:'center',fontSize:28,letterSpacing:8,marginBottom:8,
+            border:`2px solid ${err?C.red:C.gold}`}} placeholder="••••"/>
+        {err&&<div style={{color:C.red,fontSize:12,marginBottom:10}}>Буруу PIN код</div>}
+        <div style={{display:'flex',gap:10,marginTop:14}}>
+          <button onClick={onCancel} style={{...btn('transparent',C.muted,`1px solid ${C.muted}`),flex:1}}>Болих</button>
+          <button onClick={sub} style={{...btn(C.gold,C.navy),flex:1}}>Нэвтрэх</button>
+        </div>
+        <div style={{color:'#2A334E',fontSize:10,marginTop:14}}>Туршилтын PIN: 1234</div>
+      </div>
+    </div>
+  );
+}
+
+function QRDisplay({queue}){
+  const ticketUrl=window.location.href.split('?')[0]+'?view=get';
+  const qrUrl=`https://api.qrserver.com/v1/create-qr-code/?size=260x260&color=C9A050&bgcolor=1E2445&data=${encodeURIComponent(ticketUrl)}`;
+  const waiting=queue.tickets.filter(t=>t.status==='waiting').length;
+  return(
+    <div style={{display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',
+      minHeight:'80vh',padding:32,gap:28}}>
+      <div style={{textAlign:'center'}}>
+        <div style={{color:C.gold,fontSize:12,letterSpacing:4,fontWeight:700,marginBottom:10}}>
+          TDB SECURITIES — ҮЙЛЧИЛГЭЭНИЙ СИСТЕМ
+        </div>
+        <h1 style={{color:C.white,fontSize:28,fontWeight:900,marginBottom:6}}>
+          Дугаар авахын тулд QR уншуулна уу
+        </h1>
+        <p style={{color:C.muted,fontSize:14}}>Утасны камераар уншуулаад дугаар аваарай</p>
+      </div>
+      <div style={{background:C.navyM,borderRadius:20,padding:24,
+        border:`2px solid ${C.gold}`,textAlign:'center'}}>
+        <img src={qrUrl} width={260} height={260} alt="QR Code" style={{display:'block',borderRadius:10}}/>
+        <div style={{color:C.muted,fontSize:11,marginTop:14,letterSpacing:1}}>
+          ЭНЭ QR КОД ХЭЗЭЭ Ч ӨӨРЧЛӨГДӨХГҮЙ
+        </div>
+      </div>
+      <div style={{display:'flex',gap:20,textAlign:'center'}}>
+        <div style={{...card,minWidth:160}}>
+          <div style={lbl}>ОДОО ҮЙЛЧИЛЖ БАЙНА</div>
+          <div style={{color:C.gold,fontSize:56,fontWeight:900,lineHeight:1,marginTop:6}}>
+            {queue.serving?String(queue.serving).padStart(3,'0'):'—'}
+          </div>
+        </div>
+        <div style={{...card,minWidth:140}}>
+          <div style={lbl}>ХҮЛЭЭЖ БАЙНА</div>
+          <div style={{color:C.white,fontSize:56,fontWeight:900,lineHeight:1,marginTop:6}}>{waiting}</div>
+          <div style={{color:C.muted,fontSize:12,marginTop:4}}>хүн</div>
+        </div>
+      </div>
+      <div style={{color:C.muted,fontSize:12}}>Ирээдүйгээ өнөөдөр баталгаажуул · Securing Tomorrow, Today.</div>
+    </div>
+  );
+}
+
+function GetTicket({queue,setQueue,onDone}){
+  const [svc,setSvc]=useState('general');
+  const [ticket,setTicket]=useState(null);
+  const [loading,setLoading]=useState(false);
+  const waiting=queue.tickets.filter(t=>t.status==='waiting').length;
+
+  function getTicket(){
+    setLoading(true);
+    const q=loadQ();
+    const t={id:Date.now(),num:q.next,ts:new Date().toISOString(),svc,
+      status:'waiting',rating:null,email:null,servedAt:null,counter:null};
+    q.tickets.push(t);q.next++;
+    saveQ(q);setQueue(q);setTicket(t);setLoading(false);
+  }
+
+  if(ticket)return(
+    <div style={{display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',
+      minHeight:'80vh',padding:24,gap:20}}>
+      <div style={{...card,textAlign:'center',border:`2px solid ${C.gold}`,minWidth:260}}>
+        <div style={lbl}>ТАНЫ ДУГААР</div>
+        <div style={{color:C.gold,fontSize:96,fontWeight:900,lineHeight:1,marginTop:8}}>{String(ticket.num).padStart(3,'0')}</div>
+        <div style={{color:C.muted,fontSize:13,marginTop:8}}>{SVC.find(s=>s.id===ticket.svc)?.mn}</div>
+      </div>
+      <div style={{...card,display:'flex',gap:24,textAlign:'center'}}>
+        <div><div style={lbl}>ХҮЛЭЭЖ БАЙНА</div><div style={{color:C.white,fontSize:26,fontWeight:900,marginTop:4}}>{waiting} хүн</div></div>
+        <div style={{width:1,background:C.subtle}}/>
+        <div><div style={lbl}>ХҮЛ. ХУГАЦАА</div><div style={{color:C.white,fontSize:26,fontWeight:900,marginTop:4}}>~{waiting*5}мин</div></div>
+      </div>
+      <button onClick={()=>onDone(ticket.num)} style={{...btn(C.gold,C.navy),fontSize:16,padding:'14px 40px',borderRadius:12}}>
+        Статус шалгах
+      </button>
+    </div>
+  );
+
+  return(
+    <div style={{display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',
+      minHeight:'80vh',padding:24,gap:24}}>
+      <div style={{textAlign:'center'}}>
+        <div style={{color:C.gold,fontSize:11,letterSpacing:3,fontWeight:700,marginBottom:10}}>TDBS — ҮЙЛЧИЛГЭЭНИЙ СИСТЕМ</div>
+        <h2 style={{color:C.white,fontSize:26,fontWeight:900,marginBottom:6}}>Дугаар авах</h2>
+        <p style={{color:C.muted,fontSize:13}}>Үйлчилгээний төрлөө сонгоно уу</p>
+      </div>
+      <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:12,maxWidth:400,width:'100%'}}>
+        {SVC.map(s=>(
+          <button key={s.id} onClick={()=>setSvc(s.id)} style={{
+            ...btn(svc===s.id?`${C.gold}20`:C.navyM,svc===s.id?C.gold:C.white,`2px solid ${svc===s.id?C.gold:C.subtle}`),
+            textAlign:'left',padding:'16px 18px',fontSize:14,fontWeight:svc===s.id?800:600,borderRadius:12
+          }}>{s.mn}</button>
+        ))}
+      </div>
+      {waiting>0&&<div style={{color:C.muted,fontSize:13}}>
+        Хүлээж буй: <span style={{color:C.gold,fontWeight:700}}>{waiting}</span> хүн (~{waiting*5}мин)
+      </div>}
+      <button onClick={getTicket} disabled={loading}
+        style={{...btn(C.gold,C.navy),fontSize:18,padding:'17px 52px',borderRadius:14,opacity:loading?0.7:1}}>
+        {loading?'Түр хүлээнэ үү...':'Дугаар авах'}
+      </button>
+    </div>
+  );
+}
+
+function MyTicket({queue,setQueue,initNum}){
+  const [input,setInput]=useState(initNum?String(initNum):'');
+  const [mine,setMine]=useState(null);
+  const [notFound,setNotFound]=useState(false);
+  const [stars,setStars]=useState(0);const[hovStar,setHovStar]=useState(0);
+  const [email,setEmail]=useState('');const[emailErr,setEmailErr]=useState('');
+  const [emailOk,setEmailOk]=useState(false);const[ratingOk,setRatingOk]=useState(false);
+
+  useEffect(()=>{if(initNum)lookup(initNum);},[]);
+  useEffect(()=>{
+    if(!mine)return;
+    const id=setInterval(()=>{
+      const q=loadQ();setQueue(q);
+      const t=q.tickets.find(t=>t.num===mine.num);if(t)setMine(t);
+    },3000);return()=>clearInterval(id);
+  },[mine?.num]);
+
+  function lookup(n){
+    const num=n||parseInt(input);if(!num)return;
+    const q=loadQ();setQueue(q);
+    const t=q.tickets.find(t=>t.num===num);
+    setMine(t||null);setNotFound(!t);
+  }
+  function rate(s){
+    const q=loadQ();
+    q.tickets=q.tickets.map(t=>t.num===mine.num?{...t,rating:s}:t);
+    saveQ(q);setQueue(q);setMine(p=>({...p,rating:s}));setStars(s);setRatingOk(true);
+  }
+  function subEmail(){
+    if(!validEmail(email)){setEmailErr('Зөв и-мэйл хаяг оруулна уу');return;}
+    const q=loadQ();
+    if(q.tickets.some(t=>t.email===email.trim().toLowerCase())){setEmailErr('Бүртгэлтэй и-мэйл хаяг');return;}
+    q.tickets=q.tickets.map(t=>t.num===mine.num?{...t,email:email.trim().toLowerCase()}:t);
+    saveQ(q);setQueue(q);setEmailOk(true);
+  }
+
+  const waiting=queue.tickets.filter(t=>t.status==='waiting');
+  const myPos=mine?waiting.findIndex(t=>t.num===mine.num):-1;
+  const ST={
+    waiting:{label:'Хүлээж байна',col:C.white},
+    serving:{label:'Таны ээлж болж байна!',col:C.gold},
+    served:{label:'Үйлчилгээ авсан',col:C.green},
+    skipped:{label:'Дуудсан боловч ирсэнгүй',col:C.red}
+  };
+
+  if(!mine)return(
+    <div style={{display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',
+      minHeight:'80vh',padding:24,gap:20}}>
+      <div style={{textAlign:'center'}}>
+        <div style={{color:C.gold,fontSize:11,letterSpacing:3,fontWeight:700,marginBottom:10}}>МИНИЙ ДУГААР</div>
+        <h2 style={{color:C.white,fontSize:28,fontWeight:900,marginBottom:6}}>Дугаараа оруулна уу</h2>
+        <p style={{color:C.muted,fontSize:13}}>Авсан дугаараа оруулж статусаа шалгаарай</p>
+      </div>
+      <div style={{maxWidth:280,width:'100%'}}>
+        <input type="number" value={input} onChange={e=>{setInput(e.target.value);setNotFound(false);}}
+          onKeyDown={e=>e.key==='Enter'&&lookup()} placeholder="001"
+          style={{...inp,textAlign:'center',fontSize:40,fontWeight:900,letterSpacing:6,padding:20,
+            marginBottom:12,border:`2px solid ${notFound?C.red:C.gold}`}}/>
+        {notFound&&<div style={{color:C.red,fontSize:12,textAlign:'center',marginBottom:10}}>Дугаар олдсонгүй</div>}
+        <button onClick={()=>lookup()} style={{...btn(C.gold,C.navy),width:'100%',fontSize:16,padding:15,borderRadius:12}}>Шалгах</button>
+      </div>
+    </div>
+  );
+
+  const st=ST[mine.status]||ST.waiting;
+  const isServing=mine.status==='serving';
+  return(
+    <div style={{display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',
+      minHeight:'80vh',padding:22,gap:16}}>
+      <div style={{...card,textAlign:'center',maxWidth:360,width:'100%',
+        border:`2px solid ${isServing?C.gold:C.subtle}`,
+        boxShadow:isServing?`0 0 30px ${C.gold}44`:'none'}}>
+        <div style={lbl}>ТАНЫ ДУГААР</div>
+        <div style={{color:C.gold,fontSize:88,fontWeight:900,lineHeight:1,marginTop:8}}>{String(mine.num).padStart(3,'0')}</div>
+        <div style={{color:st.col,fontWeight:700,fontSize:16,marginTop:12}}>{st.label}</div>
+        {isServing&&mine.counter&&<div style={{color:C.white,fontSize:14,marginTop:6}}>{mnNum(mine.counter)} дугаарын цонхонд ирнэ үү</div>}
+      </div>
+      {mine.status==='waiting'&&(
+        <div style={{...card,maxWidth:360,width:'100%'}}>
+          <div style={{display:'flex',justifyContent:'space-around',textAlign:'center'}}>
+            <div><div style={lbl}>БАЙРЛАЛ</div><div style={{color:C.gold,fontSize:28,fontWeight:900,marginTop:4}}>{myPos+1}</div></div>
+            <div style={{width:1,background:C.subtle}}/>
+            <div><div style={lbl}>ОДОО</div><div style={{color:C.white,fontSize:28,fontWeight:900,marginTop:4}}>{String(queue.serving||0).padStart(3,'0')}</div></div>
+            <div style={{width:1,background:C.subtle}}/>
+            <div><div style={lbl}>~ХУГАЦАА</div><div style={{color:C.white,fontSize:28,fontWeight:900,marginTop:4}}>{Math.max(0,myPos)*5}м</div></div>
+          </div>
+          <div style={{color:C.muted,fontSize:11,textAlign:'center',marginTop:12}}>3 секунд тутамд шинэчлэгдэнэ</div>
+        </div>
+      )}
+      {mine.status==='served'&&!mine.rating&&!ratingOk&&(
+        <div style={{...card,maxWidth:360,width:'100%',textAlign:'center'}}>
+          <div style={{color:C.white,fontWeight:700,fontSize:15,marginBottom:4}}>Үйлчилгээг үнэлнэ үү</div>
+          <div style={{color:C.muted,fontSize:12,marginBottom:18}}>Таны санал бидэнд чухал</div>
+          <div style={{display:'flex',justifyContent:'center',gap:10}}>
+            {[1,2,3,4,5].map(s=>(
+              <button key={s} onMouseEnter={()=>setHovStar(s)} onMouseLeave={()=>setHovStar(0)}
+                onClick={()=>rate(s)} style={{...btn((hovStar||stars)>=s?C.gold:C.navy,
+                  (hovStar||stars)>=s?C.navy:C.muted),width:46,height:46,padding:0,fontSize:22,borderRadius:10}}>★</button>
+            ))}
+          </div>
+        </div>
+      )}
+      {(ratingOk||mine.rating)&&(
+        <div style={{...card,maxWidth:360,width:'100%',textAlign:'center',border:`1px solid ${C.green}`}}>
+          <div style={{color:C.green,fontWeight:700,marginBottom:4}}>Үнэлгээ өгсөнд баярлалаа</div>
+          <div style={{color:C.gold,fontSize:22,letterSpacing:2}}>{'★'.repeat(mine.rating||stars)}{'☆'.repeat(5-(mine.rating||stars))}</div>
+        </div>
+      )}
+      {(mine.status==='served'||mine.status==='serving')&&!mine.email&&!emailOk&&(
+        <div style={{...card,maxWidth:360,width:'100%'}}>
+          <div style={{color:C.white,fontWeight:700,fontSize:14,marginBottom:4}}>Долоо хоногийн мэдээлэл авах уу?</div>
+          <div style={{color:C.muted,fontSize:12,marginBottom:14}}>DataLab шинжилгээ, зах зээлийн мэдээ</div>
+          <input type="email" value={email} onChange={e=>{setEmail(e.target.value);setEmailErr('');}}
+            onKeyDown={e=>e.key==='Enter'&&subEmail()} placeholder="tanii@gmail.com"
+            style={{...inp,marginBottom:8,border:`1px solid ${emailErr?C.red:C.subtle}`}}/>
+          {emailErr&&<div style={{color:C.red,fontSize:12,marginBottom:8}}>{emailErr}</div>}
+          <button onClick={subEmail} style={{...btn(C.gold,C.navy),width:'100%'}}>Бүртгүүлэх</button>
+        </div>
+      )}
+      {emailOk&&<div style={{...card,maxWidth:360,width:'100%',textAlign:'center',border:`1px solid ${C.green}`}}>
+        <div style={{color:C.green,fontWeight:700}}>Амжилттай бүртгэгдлээ</div>
+      </div>}
+      <button onClick={()=>{setMine(null);setInput('');}} style={{...btn('transparent',C.muted,`1px solid ${C.subtle}`)}}>Буцах</button>
+    </div>
+  );
+}
+
+function BrokerView({queue,setQueue}){
+  const [counter,setCounter]=useState(1);
+  const [msg,setMsg]=useState('');
+  const [pulse,setPulse]=useState(false);
+  const waiting=queue.tickets.filter(t=>t.status==='waiting');
+  const serving=queue.tickets.find(t=>t.num===queue.serving);
+
+  function callNext(){
+    const q=loadQ();const nxt=q.tickets.find(t=>t.status==='waiting');if(!nxt)return;
+    q.tickets=q.tickets.map(t=>t.status==='serving'?{...t,status:'served',servedAt:new Date().toISOString()}:t);
+    nxt.status='serving';nxt.counter=counter;q.serving=nxt.num;q.counter=counter;
+    saveQ(q);setQueue(q);setMsg(speak(nxt.num,counter));setPulse(true);setTimeout(()=>setPulse(false),1500);
+  }
+  function recall(){if(!queue.serving)return;setMsg(speak(queue.serving,counter));setPulse(true);setTimeout(()=>setPulse(false),1500);}
+  function markServed(){
+    const q=loadQ();
+    q.tickets=q.tickets.map(t=>t.num===q.serving?{...t,status:'served',servedAt:new Date().toISOString()}:t);
+    q.serving=null;saveQ(q);setQueue(q);setMsg('');
+  }
+  function skip(){
+    const q=loadQ();
+    q.tickets=q.tickets.map(t=>t.num===q.serving?{...t,status:'skipped',servedAt:new Date().toISOString()}:t);
+    q.serving=null;saveQ(q);setQueue(q);setMsg('');
+  }
+
+  return(
+    <div style={{padding:22,maxWidth:720,margin:'0 auto'}}>
+      <div style={{display:'flex',alignItems:'center',gap:12,marginBottom:20}}>
+        <span style={{color:C.muted,fontSize:13,fontWeight:600}}>ЦОНХ:</span>
+        {[1,2,3].map(n=>(
+          <button key={n} onClick={()=>setCounter(n)} style={{
+            ...btn(counter===n?C.gold:C.navyM,counter===n?C.navy:C.white,`2px solid ${counter===n?C.gold:C.subtle}`),
+            width:44,height:44,padding:0,textAlign:'center',fontSize:16,borderRadius:10
+          }}>{n}</button>
+        ))}
+      </div>
+      <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:16,marginBottom:16}}>
+        <div style={{...card,textAlign:'center',border:`2px solid ${queue.serving?C.gold:C.subtle}`,
+          transition:'all 0.4s',boxShadow:pulse?`0 0 28px ${C.gold}44`:'none'}}>
+          <div style={lbl}>ОДОО ҮЙЛЧИЛЖ БАЙНА</div>
+          <div style={{color:C.gold,fontSize:82,fontWeight:900,lineHeight:1,marginTop:8,
+            transform:pulse?'scale(1.06)':'scale(1)',transition:'transform 0.3s'}}>
+            {queue.serving?String(queue.serving).padStart(3,'0'):'—'}
+          </div>
+          {serving&&<div style={{color:C.muted,fontSize:12,marginTop:6}}>{SVC.find(s=>s.id===serving.svc)?.mn}</div>}
+        </div>
+        <div style={{...card,textAlign:'center'}}>
+          <div style={lbl}>ХҮЛЭЭЖ БАЙНА</div>
+          <div style={{color:C.white,fontSize:72,fontWeight:900,lineHeight:1,marginTop:8}}>{waiting.length}</div>
+          <div style={{color:C.muted,fontSize:13,marginTop:4}}>үйлчлүүлэгч</div>
+        </div>
+      </div>
+      {msg&&<div style={{...card,border:`1px solid ${C.gold}`,marginBottom:16,textAlign:'center'}}>
+        <div style={{color:C.gold,fontSize:14,lineHeight:1.7}}>{msg}</div>
+      </div>}
+      <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:10,marginBottom:10}}>
+        <button onClick={callNext} disabled={!waiting.length} style={{
+          ...btn(waiting.length?C.gold:'transparent',waiting.length?C.navy:C.muted,waiting.length?'none':`1px solid ${C.subtle}`),
+          width:'100%',fontSize:15,padding:'15px 10px',opacity:waiting.length?1:0.45
+        }}>Дараагийн</button>
+        <button onClick={recall} disabled={!queue.serving} style={{
+          ...btn('transparent',queue.serving?C.gold:C.muted,`1px solid ${queue.serving?C.gold:C.subtle}`),
+          width:'100%',fontSize:15,padding:'15px 10px',opacity:queue.serving?1:0.45
+        }}>Дахин дуудах</button>
+        <button onClick={markServed} disabled={!queue.serving} style={{
+          ...btn('transparent',queue.serving?C.green:C.muted,`1px solid ${queue.serving?C.green:C.subtle}`),
+          width:'100%',fontSize:15,padding:'15px 10px',opacity:queue.serving?1:0.45
+        }}>Үйлчилсэн</button>
+      </div>
+      <button onClick={skip} disabled={!queue.serving} style={{
+        ...btn('transparent',queue.serving?C.red:C.muted,`1px solid ${queue.serving?C.red:C.subtle}`),
+        width:'100%',marginBottom:20,opacity:queue.serving?1:0.45
+      }}>Ирсэнгүй — алгасах</button>
+      <div style={{...card,padding:0,overflow:'hidden'}}>
+        <div style={{padding:'13px 22px',borderBottom:`1px solid ${C.subtle}`,display:'flex',justifyContent:'space-between'}}>
+          <span style={{color:C.white,fontWeight:700}}>Дараалал</span>
+          <span style={{color:C.muted,fontSize:12}}>Нийт {waiting.length} хүн</span>
+        </div>
+        {waiting.length===0
+          ?<div style={{padding:28,textAlign:'center',color:C.muted}}>Хүлээж буй үйлчлүүлэгч байхгүй</div>
+          :waiting.slice(0,10).map((t,i)=>(
+            <div key={t.id} style={{padding:'12px 22px',borderBottom:`1px solid ${C.navy}`,
+              display:'flex',justifyContent:'space-between',alignItems:'center',background:i===0?`${C.gold}08`:'transparent'}}>
+              <div style={{display:'flex',alignItems:'center',gap:16}}>
+                <div style={{color:i===0?C.gold:C.white,fontWeight:900,fontSize:22,minWidth:50}}>{String(t.num).padStart(3,'0')}</div>
+                <div style={{color:C.muted,fontSize:12}}>{SVC.find(s=>s.id===t.svc)?.mn}</div>
+              </div>
+              <div style={{display:'flex',alignItems:'center',gap:10}}>
+                <div style={{color:C.muted,fontSize:11}}>{new Date(t.ts).toLocaleTimeString('mn-MN',{hour:'2-digit',minute:'2-digit'})}</div>
+                {i===0&&<span style={{background:`${C.gold}22`,color:C.gold,fontSize:10,padding:'2px 8px',borderRadius:8,fontWeight:700}}>ДАРААГИЙН</span>}
+              </div>
+            </div>
+          ))
+        }
+      </div>
+    </div>
+  );
+}
+
+function AdminView({queue}){
+  const all=queue.tickets;
+  const served=all.filter(t=>t.status==='served');
+  const rated=served.filter(t=>t.rating);
+  const avgR=rated.length?(rated.reduce((s,t)=>s+t.rating,0)/rated.length).toFixed(1):'—';
+  const wt=served.filter(t=>t.ts&&t.servedAt).map(t=>(new Date(t.servedAt)-new Date(t.ts))/60000);
+  const avgW=wt.length?Math.round(wt.reduce((a,b)=>a+b,0)/wt.length)+'м':'—';
+  return(
+    <div style={{padding:22,maxWidth:860,margin:'0 auto'}}>
+      <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:14,marginBottom:20}}>
+        {[
+          {l:'Нийт дугаар',v:all.length,c:C.white},
+          {l:'Үйлчилсэн',v:served.length,c:C.green},
+          {l:'Ирсэнгүй',v:all.filter(t=>t.status==='skipped').length,c:C.red},
+          {l:'Дунд үнэлгээ',v:avgR==='—'?'—':avgR+'★',c:C.gold},
+          {l:'Дунд хүлээлт',v:avgW,c:C.muted},
+          {l:'И-мэйл бүртгэл',v:all.filter(t=>t.email).length,c:C.gold},
+        ].map(s=>(
+          <div key={s.l} style={{...card,textAlign:'center'}}>
+            <div style={lbl}>{s.l}</div>
+            <div style={{color:s.c,fontSize:28,fontWeight:900,marginTop:6}}>{s.v}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{...card,marginBottom:16}}>
+        <div style={{color:C.white,fontWeight:700,marginBottom:16}}>Үйлчилгээний төрлөөр</div>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:14}}>
+          {SVC.map(s=>{const cnt=all.filter(t=>t.svc===s.id).length;const pct=all.length?cnt/all.length*100:0;return(
+            <div key={s.id} style={{textAlign:'center'}}>
+              <div style={{color:C.gold,fontSize:24,fontWeight:900}}>{cnt}</div>
+              <div style={{color:C.muted,fontSize:11,marginTop:4,marginBottom:10}}>{s.mn}</div>
+              <div style={{height:4,background:`${C.gold}25`,borderRadius:4,overflow:'hidden'}}>
+                <div style={{height:'100%',background:C.gold,width:pct+'%',borderRadius:4}}/>
+              </div>
+            </div>
+          );})}
+        </div>
+      </div>
+      <div style={{display:'flex',justifyContent:'flex-end',marginBottom:14}}>
+        <button onClick={()=>downloadCSV(all)} style={{...btn(C.gold,C.navy),fontSize:13}}>Excel татаж авах (.csv)</button>
+      </div>
+      <div style={{...card,padding:0,overflow:'hidden'}}>
+        <div style={{overflowX:'auto'}}>
+          <table style={{width:'100%',borderCollapse:'collapse',fontSize:13}}>
+            <thead>
+              <tr style={{background:`${C.gold}18`}}>
+                {['Дугаар','Цаг','Үйлчилгээ','Байдал','Цонх','Үнэлгээ','И-мэйл'].map(h=>(
+                  <th key={h} style={{padding:'12px 18px',textAlign:'left',color:C.gold,fontWeight:700,fontSize:11,letterSpacing:1,whiteSpace:'nowrap'}}>{h}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {all.length===0
+                ?<tr><td colSpan={7} style={{padding:32,textAlign:'center',color:C.muted}}>Өгөгдөл байхгүй байна</td></tr>
+                :[...all].reverse().map(t=>{
+                  const sc=t.status==='served'?C.green:t.status==='skipped'?C.red:t.status==='serving'?C.gold:C.muted;
+                  const sl=t.status==='served'?'Үйлчилсэн':t.status==='skipped'?'Ирсэнгүй':t.status==='serving'?'Үйлчилж байна':'Хүлээж байна';
+                  return(
+                    <tr key={t.id} style={{borderBottom:`1px solid ${C.navy}`}}>
+                      <td style={{padding:'10px 18px',color:C.gold,fontWeight:900}}>{String(t.num).padStart(3,'0')}</td>
+                      <td style={{padding:'10px 18px',color:C.muted,whiteSpace:'nowrap'}}>{t.ts?new Date(t.ts).toLocaleTimeString('mn-MN',{hour:'2-digit',minute:'2-digit'}):''}</td>
+                      <td style={{padding:'10px 18px',color:C.white,whiteSpace:'nowrap'}}>{SVC.find(s=>s.id===t.svc)?.mn}</td>
+                      <td style={{padding:'10px 18px'}}><span style={{padding:'3px 10px',borderRadius:20,fontSize:11,fontWeight:700,background:`${sc}20`,color:sc}}>{sl}</span></td>
+                      <td style={{padding:'10px 18px',color:C.white}}>{t.counter||'—'}</td>
+                      <td style={{padding:'10px 18px',color:C.gold}}>{t.rating?'★'.repeat(t.rating):'—'}</td>
+                      <td style={{padding:'10px 18px',color:C.muted,fontSize:11,maxWidth:160,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{t.email||'—'}</td>
+                    </tr>
+                  );
+                })
+              }
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Nav({view,setView,onPin}){
+  const tabs=[
+    {id:'qr',label:'QR Дэлгэц'},
+    {id:'get',label:'Дугаар авах'},
+    {id:'myticket',label:'Миний дугаар'},
+    {id:'broker',label:'Брокер',pin:true},
+    {id:'admin',label:'Тайлан',pin:true},
+  ];
+  return(
+    <div style={{background:C.navy,borderBottom:`2px solid ${C.gold}`,display:'flex',
+      alignItems:'center',padding:'0 16px',height:50,flexShrink:0,gap:4,flexWrap:'wrap'}}>
+      <div style={{color:C.gold,fontWeight:900,fontSize:15,marginRight:20,letterSpacing:1.5}}>TDBS</div>
+      {tabs.map(t=>(
+        <button key={t.id} onClick={()=>t.pin?onPin(t.id):setView(t.id)} style={{
+          ...btn(view===t.id?C.gold:'transparent',view===t.id?C.navy:C.muted),
+          padding:'7px 14px',fontSize:12,border:'none',borderRadius:8
+        }}>{t.label}</button>
+      ))}
+    </div>
+  );
+}
+
+function App(){
+  const [view,setView]=useState('qr');
+  const [queue,setQueue]=useState(loadQ());
+  const [pinTarget,setPinTarget]=useState(null);
+  const [unlocked,setUnlocked]=useState({});
+  const [pendingNum,setPendingNum]=useState(null);
+
+  useEffect(()=>{
+    const id=setInterval(()=>{setQueue(loadQ());},3000);
+    return()=>clearInterval(id);
+  },[]);
+
+  useEffect(()=>{
+    const params=new URLSearchParams(window.location.search);
+    if(params.get('view')==='get')setView('get');
+  },[]);
+
+  function navTo(v){
+    if((v==='broker'||v==='admin')&&!unlocked[v]){setPinTarget(v);return;}
+    setView(v);
+  }
+
+  return(
+    <div style={{minHeight:'100vh',display:'flex',flexDirection:'column',position:'relative'}}>
+      {pinTarget&&<PinModal
+        onOk={()=>{setUnlocked(p=>({...p,[pinTarget]:true}));setView(pinTarget);setPinTarget(null);}}
+        onCancel={()=>setPinTarget(null)}/>}
+      <Nav view={view} setView={setView} onPin={navTo}/>
+      <div style={{flex:1,background:C.navy,overflowY:'auto'}}>
+        {view==='qr'&&<QRDisplay queue={queue}/>}
+        {view==='get'&&<GetTicket queue={queue} setQueue={setQueue} onDone={n=>{setPendingNum(n);setView('myticket');}}/>}
+        {view==='myticket'&&<MyTicket queue={queue} setQueue={setQueue} initNum={pendingNum}/>}
+        {view==='broker'&&(unlocked.broker?<BrokerView queue={queue} setQueue={setQueue}/>:<div style={{padding:60,textAlign:'center',color:C.muted}}>PIN кодоор нэвтэрнэ үү</div>)}
+        {view==='admin'&&(unlocked.admin?<AdminView queue={queue}/>:<div style={{padding:60,textAlign:'center',color:C.muted}}>PIN кодоор нэвтэрнэ үү</div>)}
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
